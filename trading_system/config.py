@@ -1,0 +1,53 @@
+"""프로젝트 전역 설정값."""
+
+import os
+from dataclasses import dataclass, field
+from datetime import date
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+@dataclass
+class BacktestConfig:
+    """백테스팅 기간 및 자본금 설정."""
+
+    start_date: date = date(2023, 6, 1)
+    end_date: date = date(2026, 6, 1)
+    initial_capital: int = 10_000_000  # 원
+
+
+@dataclass
+class RiskConfig:
+    """포지션/리스크 관리 설정."""
+
+    max_sector_weight: float = 0.30       # 단일 섹터 비중 상한
+    max_stock_weight: float = 0.15        # 단일 종목 비중 상한
+    max_semiconductor_weight: float = 0.40  # 반도체 섹터 합산 상한
+    max_monthly_signals: int = 4          # 월 최대 시그널 횟수
+    vix_upper_limit: float = 30.0         # VIX 상한선 (초과 시 매매 중단)
+
+
+@dataclass
+class TradeConfig:
+    """매매 조건 설정."""
+
+    stop_loss_pct: float = -0.03      # 목표 손절 -3%
+    take_profit_pct: float = 0.05     # 목표 익절 +5%
+    max_holding_days: int = 5         # 최대 보유 기간 (거래일)
+    round_trip_cost_pct: float = 0.005  # 거래 비용 (왕복) 0.5%
+
+
+@dataclass
+class Config:
+    backtest: BacktestConfig = field(default_factory=BacktestConfig)
+    risk: RiskConfig = field(default_factory=RiskConfig)
+    trade: TradeConfig = field(default_factory=TradeConfig)
+
+    news_api_key: str = os.getenv("NEWS_API_KEY", "")
+    fred_api_key: str = os.getenv("FRED_API_KEY", "")
+    log_level: str = os.getenv("LOG_LEVEL", "INFO")
+
+
+config = Config()
