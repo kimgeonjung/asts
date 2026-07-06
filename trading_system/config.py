@@ -36,7 +36,11 @@ class TradeConfig:
     stop_loss_pct: float = -0.03      # 목표 손절 -3%
     take_profit_pct: float = 0.05     # 목표 익절 +5%
     max_holding_days: int = 5         # 최대 보유 기간 (거래일)
-    round_trip_cost_pct: float = 0.005  # 거래 비용 (왕복) 0.5%
+    position_size_pct: float = 0.15   # 시그널당 매수 비중 (포트폴리오 가치 기준)
+    buy_cost_pct: float = 0.0025      # 매수 비용
+    sell_cost_pct: float = 0.0025     # 매도 비용
+    slippage_pct: float = 0.001       # 슬리피지 (매수/매도 양쪽 적용)
+    include_weak_signals: bool = False  # WEAK 시그널 매매 포함 여부 토글
 
 
 @dataclass

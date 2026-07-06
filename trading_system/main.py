@@ -1,12 +1,16 @@
-"""백테스팅 시스템 진입점."""
+"""백테스팅 시스템 진입점.
 
+사용법:
+    python main.py                 # 기본 실행 (STRONG 시그널만)
+    python main.py --compare-weak  # WEAK 시그널 포함/미포함 두 케이스 비교 실행
+"""
+
+import argparse
 import logging
 
 from config import config
-from data.collector import DataCollector
+from data.collector import DataCollector, KR_INDEX
 from data.preprocessor import DataPreprocessor
-from strategy.filter import SignalFilter
-from strategy.signal_news import NewsSentimentSignal
 from strategy.signal_us_kr import UsKrLinkedSignal
 from backtest.engine import BacktestEngine
 from backtest.metrics import calculate_metrics
@@ -16,29 +20,107 @@ logging.basicConfig(level=config.log_level)
 logger = logging.getLogger(__name__)
 
 
+def run_backtest(data: dict, include_weak: bool):
+    """include_weak 설정으로 시그널 생성 -> 백테스트 -> 지표 계산까지 수행."""
+    config.trade.include_weak_signals = include_weak
+    signals = UsKrLinkedSignal().generate(data)
+    result = BacktestEngine().run(signals, data)
+    metrics = calculate_metrics(result, data["kr"].get(KR_INDEX))
+    return result, metrics
+
+
+def _fmt(value, pattern="{:.1f}", fallback="-"):
+    return pattern.format(value) if value is not None else fallback
+
+
+def print_report(metrics: dict, label: str = ""):
+    if "error" in metrics:
+        print(f"[오류] {metrics['error']}")
+        return
+
+    t = metrics["trades"]
+
+    # 청산 사유 콘솔 표기: 익절(TAKE_PROFIT+GAP_TAKE) / 손절(STOP_LOSS+GAP_STOP)
+    # / 만료(TIME_EXIT) / 기타(SELL_SIGNAL 등)
+    dist = t["exit_reason_dist"]
+    take = dist.get("TAKE_PROFIT", 0) + dist.get("GAP_TAKE", 0)
+    stop = dist.get("STOP_LOSS", 0) + dist.get("GAP_STOP", 0)
+    time_exit = dist.get("TIME_EXIT", 0)
+    etc = max(0.0, 100 - take - stop - time_exit) if dist else 0
+
+    periods = {p["name"]: p for p in metrics["periods"]}
+    bear = periods.get("약세/횡보", {})
+    bull = periods.get("강세", {})
+    up = metrics["by_regime"].get("UPTREND", {})
+    down = metrics["by_regime"].get("DOWNTREND", {})
+    gap = metrics["gap_analysis"]
+
+    header = f"=== 백테스팅 결과{f' ({label})' if label else ''} ==="
+    print()
+    print(header)
+    print(f"기간: {metrics['start_date']:%Y.%m} ~ {metrics['end_date']:%Y.%m}")
+    print(f"초기 자본: {metrics['initial_capital']:,.0f}원")
+    print(f"최종 자산: {metrics['final_value']:,.0f}원")
+    print(f"총 수익률: {_fmt(metrics['total_return_pct'])}% / CAGR: {_fmt(metrics['cagr_pct'])}%")
+    print(f"MDD: {_fmt(metrics['mdd_pct'])}% / 샤프 비율: {_fmt(metrics['sharpe'], '{:.2f}')}")
+    print(
+        f"벤치마크(KOSPI) 수익률: {_fmt(metrics['benchmark_return_pct'])}% "
+        f"/ 알파: {_fmt(metrics['alpha_pct'])}%"
+    )
+    print(
+        f"총 거래: {t['count']}회 / 승률: {_fmt(t['win_rate_pct'])}% "
+        f"/ Profit Factor: {_fmt(t['profit_factor'], '{:.2f}')}"
+    )
+    print(
+        f"청산 사유: 익절 {take:.0f}% | 손절 {stop:.0f}% | 만료 {time_exit:.0f}% | 기타 {etc:.0f}%"
+    )
+    print(
+        f"[구간별] 약세: {_fmt(bear.get('return_pct'))}% (KOSPI {_fmt(bear.get('kospi_return_pct'))}%) "
+        f"/ 강세: {_fmt(bull.get('return_pct'))}% (KOSPI {_fmt(bull.get('kospi_return_pct'))}%)"
+    )
+    print(
+        f"[장세별] 상승장 승률 {_fmt(up.get('win_rate_pct'))}% "
+        f"/ 하락장 승률 {_fmt(down.get('win_rate_pct'))}%"
+    )
+    print(
+        f"[갭 분해] 평균 시가 갭: {_fmt(gap['avg_gap_pct'], '{:+.1f}')}% "
+        f"/ 평균 시가 이후 수익: {_fmt(gap['avg_post_open_return_pct'], '{:+.1f}')}%"
+    )
+    print("====================")
+
+
 def main():
-    logger.info("데이터 수집 시작: %s ~ %s", config.backtest.start_date, config.backtest.end_date)
-    collector = DataCollector()
-    raw_data = collector.collect()
+    parser = argparse.ArgumentParser(description="한국 주식 미국-한국 연동 전략 백테스팅")
+    parser.add_argument(
+        "--compare-weak",
+        action="store_true",
+        help="include_weak_signals=False/True 두 케이스를 순차 실행해 비교",
+    )
+    args = parser.parse_args()
 
-    preprocessor = DataPreprocessor()
-    data = preprocessor.process(raw_data)
-
-    # TODO: 전략 선택 (1안: 뉴스 감성 분석 / 2안: 미국-한국 연동)
-    signal_generator = UsKrLinkedSignal()
-    signals = signal_generator.generate(data)
-
-    signal_filter = SignalFilter()
-    filtered_signals = signal_filter.apply(signals, data)
-
-    engine = BacktestEngine()
-    result = engine.run(filtered_signals, data)
-
-    metrics = calculate_metrics(result)
-    logger.info("백테스팅 결과: %s", metrics)
+    logger.info("데이터 수집: %s ~ %s", config.backtest.start_date, config.backtest.end_date)
+    raw_data = DataCollector().collect()
+    data = DataPreprocessor().process(raw_data)
+    kospi = data["kr"].get(KR_INDEX)
 
     visualizer = Visualizer()
-    visualizer.plot(result, metrics)
+
+    # 기본 케이스 (STRONG 시그널만)
+    result, metrics = run_backtest(data, include_weak=False)
+    print_report(metrics, label="STRONG만" if args.compare_weak else "")
+    paths = visualizer.plot(result, metrics, kospi)
+
+    if args.compare_weak:
+        result_weak, metrics_weak = run_backtest(data, include_weak=True)
+        print_report(metrics_weak, label="STRONG+WEAK")
+        visualizer.plot(result_weak, metrics_weak, kospi, suffix="_weak")
+
+        diff = metrics_weak["total_return_pct"] - metrics["total_return_pct"]
+        print(f"\n[비교] WEAK 포함 시 총 수익률 변화: {diff:+.1f}%p "
+              f"(거래 수 {metrics['trades']['count']} -> {metrics_weak['trades']['count']}회)")
+
+    if paths:
+        print(f"\n차트 저장 위치: {paths[0].parent}")
 
 
 if __name__ == "__main__":

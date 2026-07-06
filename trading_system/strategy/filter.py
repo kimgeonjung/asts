@@ -1,27 +1,7 @@
-"""VIX 필터, 섹터/종목 비중 제한 등 리스크 필터."""
+"""(참고) 필터 책임 분리 안내 — 이 모듈에는 더 이상 구현이 없다.
 
-from config import config
-
-
-class SignalFilter:
-    def apply(self, signals, data: dict):
-        """TODO: 아래 필터를 순차 적용.
-        1) VIX 필터 (vix_filter)
-        2) 섹터/종목 비중 제한 (check_weight_limits)
-        3) 월 최대 시그널 횟수 제한 (limit_monthly_signals)
-        """
-        raise NotImplementedError
-
-    def vix_filter(self, signals, vix_data):
-        """VIX가 config.risk.vix_upper_limit을 초과하면 매매 중단."""
-        raise NotImplementedError
-
-    def check_weight_limits(self, signals, portfolio):
-        """단일 종목/섹터/반도체 합산 비중 상한 체크
-        (config.risk.max_stock_weight, max_sector_weight, max_semiconductor_weight).
-        """
-        raise NotImplementedError
-
-    def limit_monthly_signals(self, signals):
-        """월 최대 시그널 횟수 제한 (config.risk.max_monthly_signals)."""
-        raise NotImplementedError
+- 시그널 레벨 필터 (VIX 상한, 월 시그널 한도, 데이터 신선도):
+  strategy/signal_us_kr.py 에서 수행
+- 포트폴리오 비중 필터 (단일 종목/섹터/반도체 합산 상한):
+  backtest/engine.py 에서 수행 (실제 포트폴리오 상태 기반으로 계산)
+"""

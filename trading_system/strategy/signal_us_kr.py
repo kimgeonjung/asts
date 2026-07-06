@@ -3,6 +3,11 @@
 전제: 미국 장 마감 후 (한국 기준 다음날 오전 9시 전), 미국 대장주의
 당일 등락률을 바탕으로 연동된 한국 종목의 매매 시그널을 생성한다.
 
+책임 분리:
+- 이 모듈: 시그널 레벨 필터 (VIX 상한, 월 시그널 한도, 데이터 신선도)
+- backtest/engine.py: 포트폴리오 비중 필터 (종목/섹터/반도체 상한)
+  -> 실제 포트폴리오 상태를 알아야 계산 가능하므로 엔진에서 수행
+
 1안(뉴스 감성 분석, strategy/signal_news.py)은 API 연동이 필요해 추후 추가 예정이며,
 +1.5%~+3% 구간의 '약' 매수 시그널은 1안과의 교차검증이 필요하다는 점을 reason에 남긴다.
 """
@@ -12,7 +17,7 @@ import pandas as pd
 from config import config
 from data.collector import CORRELATION_MAP, KR_INDEX
 
-# 미국-한국 연동 종목의 섹터 (섹터 중복/비중 상한 체크용)
+# 미국-한국 연동 종목의 섹터 (엔진의 비중 체크에서 사용)
 SECTOR_MAP = {
     "000660": "semiconductor",           # SK하이닉스
     "005930": "semiconductor",           # 삼성전자
@@ -27,14 +32,25 @@ STRONG_BUY_THRESHOLD = 0.03
 WEAK_BUY_THRESHOLD = 0.015
 SELL_THRESHOLD = -0.03
 
+# 가장 최근 미국 거래일이 한국 기준일로부터 이 일수(달력일)를 초과해 오래됐으면
+# 시그널을 만들지 않는다 (미국 연휴 등으로 낡은 데이터가 시그널을 만드는 것 방지)
+MAX_STALE_CALENDAR_DAYS = 3
+
 
 def _latest_return(df: pd.DataFrame, as_of: pd.Timestamp):
-    """as_of(한국 기준일) 이전에 완료된 최근 미국 거래일의 등락률을 계산한다."""
+    """as_of(한국 기준일) 이전에 완료된 최근 미국 거래일의 등락률을 계산한다.
+
+    최근 미국 거래일이 as_of로부터 3일(달력일) 이내가 아니면 None을 반환한다.
+    """
     if df is None or df.empty or "Close" not in df.columns:
         return None
 
     prior = df.loc[df.index < as_of, "Close"].dropna()
     if len(prior) < 2:
+        return None
+
+    last_us_date = prior.index[-1]
+    if (as_of - last_us_date).days > MAX_STALE_CALENDAR_DAYS:
         return None
 
     prev_close, latest_close = prior.iloc[-2], prior.iloc[-1]
@@ -55,16 +71,6 @@ def _classify(pct: float):
     return None
 
 
-def _sector_cap(sector: str) -> int:
-    """섹터별 동시 시그널 허용 개수 (섹터 비중 상한 / 단일 종목 비중 상한)."""
-    sector_limit = (
-        config.risk.max_semiconductor_weight
-        if sector == "semiconductor"
-        else config.risk.max_sector_weight
-    )
-    return max(1, int(sector_limit // config.risk.max_stock_weight))
-
-
 def generate_signals(date, us_data: dict, vix_data: pd.DataFrame, monthly_signal_count: int) -> dict:
     """미국 대장주 등락률을 기반으로 한국 연동 종목 시그널을 생성한다.
 
@@ -72,7 +78,7 @@ def generate_signals(date, us_data: dict, vix_data: pd.DataFrame, monthly_signal
         date: 시그널을 적용할 한국 거래일 (str 또는 datetime-like)
         us_data: {티커: OHLC DataFrame} (data.collector.load_us_data 형식)
         vix_data: VIX OHLC DataFrame (data.collector.load_vix_data 형식)
-        monthly_signal_count: 이번 달에 이미 발생한 시그널 개수
+        monthly_signal_count: 이번 달에 이미 시그널이 발생한 '날'의 수 (이벤트 단위)
 
     Returns:
         {'date': 'YYYY-MM-DD', 'signals': [{'ticker', 'action', 'strength', 'reason', 'sector'}, ...]}
@@ -83,14 +89,11 @@ def generate_signals(date, us_data: dict, vix_data: pd.DataFrame, monthly_signal
     # 규칙 3: VIX 상한 초과 시 전체 시그널 무시
     if vix_data is not None and not vix_data.empty:
         vix_prior = vix_data.loc[vix_data.index < kr_date, "Close"].dropna()
-    else:
-        vix_prior = pd.Series(dtype=float)
-    if not vix_prior.empty and vix_prior.iloc[-1] > config.risk.vix_upper_limit:
-        return result
+        if not vix_prior.empty and vix_prior.iloc[-1] > config.risk.vix_upper_limit:
+            return result
 
-    # 규칙 4: 월 최대 시그널 횟수 제한
-    remaining_slots = config.risk.max_monthly_signals - monthly_signal_count
-    if remaining_slots <= 0:
+    # 규칙 4: 월 최대 시그널 횟수 제한 (이벤트/날 단위)
+    if monthly_signal_count >= config.risk.max_monthly_signals:
         return result
 
     # 규칙 1, 2: 미국 대장주 등락률 계산 및 시그널 강도 분류
@@ -121,7 +124,7 @@ def generate_signals(date, us_data: dict, vix_data: pd.DataFrame, monthly_signal
                 }
             )
 
-    # 규칙 5-1: 동일 종목에 여러 시그널이 겹치면 등락률이 더 큰(강한) 시그널만 채택
+    # 동일 종목에 여러 시그널이 겹치면 등락률 절댓값이 큰(강한) 시그널만 채택
     best_by_ticker = {}
     for candidate in candidates:
         current = best_by_ticker.get(candidate["ticker"])
@@ -129,24 +132,7 @@ def generate_signals(date, us_data: dict, vix_data: pd.DataFrame, monthly_signal
             best_by_ticker[candidate["ticker"]] = candidate
 
     ordered = sorted(best_by_ticker.values(), key=lambda c: abs(c["_pct"]), reverse=True)
-
-    # 규칙 5-2: 섹터 중복 매수 방지 + 섹터별 비중 상한, 규칙 4의 남은 횟수만큼만 채택
-    sector_counts = {}
-    final_signals = []
-    for candidate in ordered:
-        if len(final_signals) >= remaining_slots:
-            break
-
-        sector = candidate["sector"]
-        if candidate["action"] == "BUY":
-            if sector_counts.get(sector, 0) >= _sector_cap(sector):
-                continue
-            sector_counts[sector] = sector_counts.get(sector, 0) + 1
-
-        candidate = {k: v for k, v in candidate.items() if k != "_pct"}
-        final_signals.append(candidate)
-
-    result["signals"] = final_signals
+    result["signals"] = [{k: v for k, v in c.items() if k != "_pct"} for c in ordered]
     return result
 
 
@@ -170,7 +156,8 @@ class UsKrLinkedSignal:
 
             daily = generate_signals(kr_date, us_data, vix_data, count)
             if daily["signals"]:
-                monthly_count[month_key] = count + len(daily["signals"])
+                # 하루에 몇 종목이 발생하든 이벤트(날) 단위로 월 카운트 +1
+                monthly_count[month_key] = count + 1
                 all_signals.append(daily)
 
         return all_signals
