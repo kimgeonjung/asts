@@ -5,3 +5,6 @@ matplotlib>=3.7.0
 plotly>=5.18.0
 python-dotenv>=1.0.0
 requests>=2.31.0
+google-genai>=1.0.0
+pyarrow>=15.0.0
+openpyxl>=3.1.0

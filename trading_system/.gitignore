@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.env
+
+# 뉴스 원문: 저작권상 저장소에 올리지 않음 (.gitkeep으로 폴더 구조만 유지)
+# 디렉토리 자체를 제외하면 .gitkeep을 되살릴 수 없으므로, 내용물(**)만 무시하고
+# 하위 디렉토리와 .gitkeep은 명시적으로 재포함한다.
+data/bigkinds_raw/**
+!data/bigkinds_raw/**/
+!data/bigkinds_raw/**/.gitkeep
+data/gdelt_raw/**
+!data/gdelt_raw/**/
+!data/gdelt_raw/**/.gitkeep
+data/news_processed/**
+!data/news_processed/**/
+!data/news_processed/**/.gitkeep
+
+# 시장 데이터 캐시 (재수집 가능)
+data/cache/
+
+# 리포트 산출물
+report/output/

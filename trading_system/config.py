@@ -53,5 +53,12 @@ class Config:
     fred_api_key: str = os.getenv("FRED_API_KEY", "")
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
 
+    # 감성 분석 (Gemini)
+    gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
+    # 기본값은 flash-lite 계열 최신. 백테스트 재현성을 위해 실제 분석 실행 시에는
+    # 별칭(-latest)이 아닌 고정 버전을 쓰는 것을 권장한다.
+    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    daily_call_limit: int = int(os.getenv("DAILY_CALL_LIMIT", "500"))
+
 
 config = Config()

@@ -14,6 +14,7 @@ from data.preprocessor import DataPreprocessor
 from strategy.signal_us_kr import UsKrLinkedSignal
 from backtest.engine import BacktestEngine
 from backtest.metrics import calculate_metrics
+from backtest.diagnostics import run_diagnostics
 from report.visualizer import Visualizer
 
 logging.basicConfig(level=config.log_level)
@@ -96,12 +97,21 @@ def main():
         action="store_true",
         help="include_weak_signals=False/True 두 케이스를 순차 실행해 비교",
     )
+    parser.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="전략 사인(死因) 분리 진단 0~3 실행 (원인 규명 전용)",
+    )
     args = parser.parse_args()
 
     logger.info("데이터 수집: %s ~ %s", config.backtest.start_date, config.backtest.end_date)
     raw_data = DataCollector().collect()
     data = DataPreprocessor().process(raw_data)
     kospi = data["kr"].get(KR_INDEX)
+
+    if args.diagnose:
+        run_diagnostics(data)
+        return
 
     visualizer = Visualizer()
 
