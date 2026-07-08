@@ -93,3 +93,54 @@ def test_build_processed_end_to_end():
     assert pd.api.types.is_datetime64_any_dtype(df["date"])
     assert "stock_codes" in df.columns
     assert df.loc[df["news_id"] == "N4", "stock_codes"].iloc[0] == ["005930", "000660"]
+
+
+# --- 배제 규칙(자회사 오태깅 방지) + 엔티티 컬럼 태깅 -------------------
+
+def test_subsidiary_only_not_tagged_as_parent():
+    # '카카오뱅크'만 언급, '카카오' 단독 언급 없음 -> 카카오(035720) 태깅 안 됨
+    df = pd.DataFrame({"title": ["카카오뱅크 신용대출 확대"], "body": ["카카오페이도 참여"]})
+    tagged = tag_stocks(df)
+    assert tagged["stock_codes"].iloc[0] == []
+
+
+def test_parent_tagged_when_mentioned_with_subsidiary():
+    # '카카오'와 '카카오뱅크' 함께 언급 -> 카카오 태깅 됨
+    df = pd.DataFrame({"title": ["카카오, 카카오뱅크 지분 확대"], "body": [""]})
+    tagged = tag_stocks(df)
+    assert tagged["stock_codes"].iloc[0] == ["035720"]
+
+
+def test_ecopro_subsidiary_excluded():
+    # 에코프로비엠만 언급 -> 에코프로(086520) 태깅 안 됨
+    df = pd.DataFrame({"title": ["에코프로비엠 양극재 증설"], "body": [""]})
+    assert tag_stocks(df)["stock_codes"].iloc[0] == []
+
+
+def test_exclusions_toggle_off_tags_naively():
+    # apply_exclusions=False면 배제 없이 '카카오' 부분매칭으로 태깅됨(배제 효과 비교용)
+    df = pd.DataFrame({"title": ["카카오뱅크 신용대출 확대"], "body": [""]})
+    assert tag_stocks(df, apply_exclusions=False)["stock_codes"].iloc[0] == ["035720"]
+
+
+def test_tag_uses_entity_columns():
+    # 제목/본문엔 종목명 없고 기관(orgs) 컬럼에만 있으면 -> 엔티티 소스로 태깅
+    df = pd.DataFrame({
+        "title": ["반도체 시장 전망"], "body": ["업황 분석"],
+        "orgs": ["삼성전자,SK하이닉스"], "keywords": [""], "features": [""],
+    })
+    codes = tag_stocks(df)["stock_codes"].iloc[0]
+    assert set(codes) == {"005930", "000660"}
+
+
+def test_build_processed_drops_entity_columns():
+    # 저장물에는 태깅 전용 엔티티 컬럼이 남지 않아야 함
+    frame = pd.DataFrame({
+        "뉴스 식별자": ["N1"], "일자": ["20240102"], "제목": ["삼성전자 신제품"],
+        "본문": ["내용"], "기관": ["삼성전자"], "키워드": [""],
+        "특성추출(가중치순 상위 50개)": [""],
+    })
+    df = build_processed([frame])
+    for col in ("orgs", "keywords", "features"):
+        assert col not in df.columns
+    assert df["stock_codes"].iloc[0] == ["005930"]

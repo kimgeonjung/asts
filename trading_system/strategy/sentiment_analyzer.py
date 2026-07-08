@@ -14,8 +14,9 @@
   ⚠️ 백테스트 시작 후 프롬프트를 수정하지 말 것. 수정 시 PROMPT_VERSION을
      v2로 올리고 전체를 재분석해야 한다(캐시가 버전 단위로 갈리므로).
 - 캐싱: (ticker, date, prompt_version)이 이미 있으면 재호출 안 함(이어받기 자동).
-- 무료 티어 한도: 날짜별 호출 수를 gemini_quota.json에 기록, 한도 도달 시 안전
-  중단. 요청 간 최소 2초 sleep.
+- 무료 티어 한도: 분당 15회(RPM) 제한이 있어 요청 간 4.5초 sleep으로 맞춘다.
+  성공 호출 수만 gemini_quota.json에 날짜별 기록(실패는 미반영), 일일 상한 도달
+  시 안전 중단. 연속 실패 시에도 중단(레이트리밋/네트워크 폭주 방지).
 
 실행:
     python -m strategy.sentiment_analyzer --source bigkinds   # kr_news.parquet 분석
@@ -48,8 +49,12 @@ MAX_ARTICLES_PER_CALL = 40      # 호출당 상한(분할 크기)
 MAX_ARTICLES_PER_DAY = 120      # 하루 상한(초과 시 샘플링). 40의 배수 = 최대 3콜
 BODY_CHAR_LIMIT = 200
 RELEVANCE_THRESHOLD = 0.5       # 이 미만 기사는 집계 제외
-REQUEST_SLEEP_SEC = 2.0
+# ⚠️ Gemini 무료 티어 gemini-*-flash-lite는 분당 15회(RPM) 제한이 걸린다
+#    (429 RESOURCE_EXHAUSTED, GenerateRequestsPerMinutePerProjectPerModel-FreeTier).
+#    15 RPM = 4.0초/요청이 한계이므로 여유를 둬 4.5초로 둔다(≈13.3 RPM).
+REQUEST_SLEEP_SEC = 4.5
 PARSE_RETRIES = 1               # 파싱 실패 시 추가 재시도 횟수
+MAX_CONSECUTIVE_FAILURES = 5    # 연속 실패 시 중단(레이트리밋/네트워크 폭주 방지)
 
 PROMPT_VERSION = "v1"
 OUTPUT_COLUMNS = [
@@ -210,9 +215,15 @@ def _save_quota(quota: dict):
 # ======================================================================
 
 def _group_key(df, ticker_col, date_col):
-    """공통: (ticker, date) 그룹핑 후 article dict 리스트 생성."""
+    """공통: (ticker, date) 그룹핑 후 article dict 리스트 생성.
+
+    처리 순서는 **날짜순**(같은 날짜 안에서는 종목코드순 인터리브)이다.
+    즉 groupby 키를 [date, ticker] 순으로 둬, 예산이 제한적일 때도 특정 종목에
+    쏠리지 않고 날짜별로 9종목이 고르게 채워지도록 한다. 캐시된 종목×일은
+    어차피 스킵되므로 순서 변경은 기존 결과와 충돌하지 않는다.
+    """
     groups = []
-    for (ticker, d), g in df.groupby([ticker_col, date_col]):
+    for (d, ticker), g in df.groupby([date_col, ticker_col]):
         articles = [
             {"title": r.get("title"), "body": r.get("body", ""),
              "press": r.get("press", ""), "ts": r.get("ts", "")}
@@ -381,8 +392,25 @@ def _load_source(source: str) -> list:
     raise ValueError(f"알 수 없는 source: {source}")
 
 
-def run(source: str, dry_run: bool = False):
+def _in_range(date_str: str, start_date: str, end_date: str) -> bool:
+    """ISO 날짜 문자열이 [start, end] 구간(포함)에 드는지. ISO는 사전순=시간순."""
+    if start_date and date_str < start_date:
+        return False
+    if end_date and date_str > end_date:
+        return False
+    return True
+
+
+def run(source: str, dry_run: bool = False, start_date: str = None, end_date: str = None):
     groups = _load_source(source)
+
+    # 기간 필터 (지정 시): 종목×일의 날짜가 [start, end]에 드는 것만
+    if start_date or end_date:
+        before = len(groups)
+        groups = [g for g in groups if _in_range(g[1], start_date, end_date)]
+        logger.info("[기간필터] %s ~ %s → %d/%d 종목×일 선택",
+                    start_date or "처음", end_date or "끝", len(groups), before)
+
     existing = _load_existing()
     cached = _cached_keys(existing)
 
@@ -391,7 +419,7 @@ def run(source: str, dry_run: bool = False):
                if (t, d, PROMPT_VERSION) not in cached]
 
     est_calls = sum(estimate_calls(len(arts)) for (_, _, arts) in pending)
-    logger.info("[%s] 전체 종목×일 %d건 / 미분석 %d건 / 예상 호출 %d회",
+    logger.info("[%s] 대상 종목×일 %d건 / 미분석 %d건 / 예상 호출 %d회",
                 source, len(groups), len(pending), est_calls)
 
     if dry_run:
@@ -409,26 +437,34 @@ def run(source: str, dry_run: bool = False):
     used = quota.get(today, 0)
 
     new_rows, failures = [], []
+    consecutive_fail = 0
     for ticker, date_str, articles in pending:
         need = estimate_calls(len(articles))
         if used + need > config.daily_call_limit:
-            logger.warning("[한도] 오늘 호출 %d/%d 도달. 안전 중단 — 다음 실행 시 이어서 처리됩니다.",
+            logger.warning("[한도] 오늘 성공 호출 %d/%d 도달. 안전 중단 — 다음 실행 시 이어서 처리됩니다.",
                            used, config.daily_call_limit)
             break
         row = analyzer.analyze_day(ticker, date_str, articles)
+        if row is None:
+            # 실패(429/네트워크 등)는 성공 quota에 반영하지 않는다(성공만 카운트).
+            failures.append((ticker, date_str))
+            consecutive_fail += 1
+            if consecutive_fail >= MAX_CONSECUTIVE_FAILURES:
+                logger.error("[중단] 연속 실패 %d회 — 레이트리밋(RPM)/네트워크 의심. "
+                             "간격을 늘리거나 잠시 후 이어받기로 재개하세요.", consecutive_fail)
+                break
+            continue
+        consecutive_fail = 0
         used += need
         quota[today] = used
         _save_quota(quota)
-        if row is None:
-            failures.append((ticker, date_str))
-            continue
         new_rows.append(row)
         existing = _save_rows(existing, [row])  # 행 단위 저장(이어받기 안전)
 
-    logger.info("[완료] 신규 %d건 저장 / 실패 %d건 / 오늘 누적 호출 %d",
+    logger.info("[완료] 신규 %d건 저장 / 실패 %d건 / 오늘 성공 누적 %d",
                 len(new_rows), len(failures), used)
     if failures:
-        logger.warning("실패 종목×일: %s", failures)
+        logger.warning("실패 종목×일 %d건 (이어받기 시 재시도됨)", len(failures))
 
 
 # ======================================================================
@@ -478,6 +514,10 @@ def main():
                         help="분석 대상 뉴스 소스")
     parser.add_argument("--dry-run", action="store_true",
                         help="호출 없이 대상 종목×일 수와 예상 호출 수만 출력")
+    parser.add_argument("--start-date", metavar="YYYY-MM-DD",
+                        help="분석 시작일(포함). 미지정 시 처음부터")
+    parser.add_argument("--end-date", metavar="YYYY-MM-DD",
+                        help="분석 종료일(포함). 미지정 시 끝까지")
     parser.add_argument("--smoke-test", action="store_true",
                         help="합성 기사 6건으로 실제 Gemini 호출 검증")
     args = parser.parse_args()
@@ -487,7 +527,25 @@ def main():
         return
     if not args.source:
         parser.error("--source {bigkinds,gdelt} 또는 --smoke-test 를 지정하세요.")
-    run(args.source, dry_run=args.dry_run)
+
+    # 날짜 검증 + 정규 ISO(zero-padded)로 정규화.
+    # 그룹 날짜는 canonical "YYYY-MM-DD"라, 경계값도 canonical이어야 사전순 비교가
+    # 올바르다. strptime은 "2024-1-1" 같은 비패딩도 통과시키므로 반드시 재포맷한다.
+    def _norm(label, value):
+        if not value:
+            return None
+        try:
+            return datetime.strptime(value, "%Y-%m-%d").strftime("%Y-%m-%d")
+        except ValueError:
+            parser.error(f"{label} 는 YYYY-MM-DD 형식이어야 합니다: {value!r}")
+
+    start_date = _norm("--start-date", args.start_date)
+    end_date = _norm("--end-date", args.end_date)
+    if start_date and end_date and start_date > end_date:
+        parser.error("--start-date 가 --end-date 보다 늦습니다.")
+
+    run(args.source, dry_run=args.dry_run,
+        start_date=start_date, end_date=end_date)
 
 
 if __name__ == "__main__":
