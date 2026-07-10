@@ -44,10 +44,25 @@ class TradeConfig:
 
 
 @dataclass
+class SentimentConfig:
+    """1안(뉴스 감성) 시그널 파라미터.
+
+    ⚠️ 전부 미확정 — 아래 값은 사전등록 후보 중 임시 기본값일 뿐이다.
+    in-sample(2024) 감성 분석 완주 후 진단 1회로 후보 내에서 선택·확정한다
+    (docs/strategy1_design.md §3). 후보 밖 값 탐색은 사전등록 위반.
+    """
+
+    sentiment_threshold: float = 0.5   # [in-sample 선택 후 확정] 후보 {0.5, 0.7}
+    min_relevant_articles: int = 3     # [in-sample 선택 후 확정] 후보 {3, 5}
+    holding_days_sentiment: int = 5    # [in-sample 선택 후 확정] 후보 {5, 10}
+
+
+@dataclass
 class Config:
     backtest: BacktestConfig = field(default_factory=BacktestConfig)
     risk: RiskConfig = field(default_factory=RiskConfig)
     trade: TradeConfig = field(default_factory=TradeConfig)
+    sentiment: SentimentConfig = field(default_factory=SentimentConfig)
 
     news_api_key: str = os.getenv("NEWS_API_KEY", "")
     fred_api_key: str = os.getenv("FRED_API_KEY", "")

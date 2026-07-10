@@ -16,6 +16,7 @@ import pandas as pd
 
 from config import config
 from data.collector import CORRELATION_MAP, KR_INDEX
+from strategy.common import vix_blocked
 
 # 미국-한국 연동 종목의 섹터 (엔진의 비중 체크에서 사용)
 SECTOR_MAP = {
@@ -86,11 +87,9 @@ def generate_signals(date, us_data: dict, vix_data: pd.DataFrame, monthly_signal
     kr_date = pd.Timestamp(date)
     result = {"date": kr_date.strftime("%Y-%m-%d"), "signals": []}
 
-    # 규칙 3: VIX 상한 초과 시 전체 시그널 무시
-    if vix_data is not None and not vix_data.empty:
-        vix_prior = vix_data.loc[vix_data.index < kr_date, "Close"].dropna()
-        if not vix_prior.empty and vix_prior.iloc[-1] > config.risk.vix_upper_limit:
-            return result
+    # 규칙 3: VIX 상한 초과 시 전체 시그널 무시 (1안과 공용 필터)
+    if vix_blocked(vix_data, kr_date):
+        return result
 
     # 규칙 4: 월 최대 시그널 횟수 제한 (이벤트/날 단위)
     if monthly_signal_count >= config.risk.max_monthly_signals:

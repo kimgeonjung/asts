@@ -16,9 +16,14 @@ data/gdelt_raw/**
 data/news_processed/**
 !data/news_processed/**/
 !data/news_processed/**/.gitkeep
+# 감성 점수(파생 수치, 기사 텍스트·비밀 없음)는 재생성 비용이 커 추적한다.
+!data/news_processed/sentiment_daily.parquet
 
 # 시장 데이터 캐시 (재수집 가능)
 data/cache/
 
 # 리포트 산출물
 report/output/
+
+# 배치 로그
+logs/
