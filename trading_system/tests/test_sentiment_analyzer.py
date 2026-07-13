@@ -126,6 +126,30 @@ def test_save_rows_keeps_existing_on_duplicate(tmp_path, monkeypatch):
     assert ("005930", "2024-01-02", PROMPT_VERSION) in _cached_keys(combined)
 
 
+# --- 한도일 경계: 태평양 자정(= KST 16시, 서머타임 기준) -------------
+
+def test_quota_day_rolls_over_at_kst_16_not_local_midnight():
+    from datetime import datetime, timedelta, timezone
+    kst = timezone(timedelta(hours=9))
+
+    # KST 7/13 09:26 (배치 실행 시각) -> 아직 태평양 7/12
+    assert sa.quota_day(datetime(2026, 7, 13, 9, 26, tzinfo=kst)) == "2026-07-12"
+    # KST 7/13 15:59 -> 여전히 태평양 7/12 (리셋 직전)
+    assert sa.quota_day(datetime(2026, 7, 13, 15, 59, tzinfo=kst)) == "2026-07-12"
+    # KST 7/13 16:00 -> 태평양 7/13으로 롤오버 (한도 리셋)
+    assert sa.quota_day(datetime(2026, 7, 13, 16, 0, tzinfo=kst)) == "2026-07-13"
+    # 로컬 자정은 경계가 아님: KST 7/13 00:10도 태평양 7/12
+    assert sa.quota_day(datetime(2026, 7, 13, 0, 10, tzinfo=kst)) == "2026-07-12"
+
+
+def test_quota_day_uses_pst_in_us_winter():
+    # 미국 표준시(PST) 기간에는 태평양 자정 = KST 17시로 자동 이동
+    from datetime import datetime, timedelta, timezone
+    kst = timezone(timedelta(hours=9))
+    assert sa.quota_day(datetime(2026, 1, 15, 16, 30, tzinfo=kst)) == "2026-01-14"
+    assert sa.quota_day(datetime(2026, 1, 15, 17, 0, tzinfo=kst)) == "2026-01-15"
+
+
 def test_run_skips_cached_targets(tmp_path, monkeypatch):
     monkeypatch.setattr(sa, "SENTIMENT_PATH", tmp_path / "s.parquet")
     monkeypatch.setattr(sa, "QUOTA_PATH", tmp_path / "q.json")

@@ -30,7 +30,8 @@ import json
 import logging
 import math
 import time
-from datetime import date, datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pandas as pd
@@ -195,6 +196,21 @@ def estimate_calls(articles_count: int) -> int:
 # ======================================================================
 # 한도(quota) 관리
 # ======================================================================
+
+# Gemini 무료 티어 RPD(일 500회)는 **태평양 자정**에 리셋된다. 로컬(KST) 자정이
+# 아니므로 date.today()로 세면 경계가 어긋나 "오늘 다 썼다"고 잘못 막히거나
+# 반대로 남은 줄 알고 쏘다가 429를 맞는다. 그래서 quota 키를 태평양 날짜로 쓴다.
+#   · 미국 서머타임(PDT, 3~11월): 태평양 자정 = KST 16시
+#   · 미국 표준시(PST, 11~3월):   태평양 자정 = KST 17시
+# ZoneInfo가 서머타임 전환을 자동 처리하므로 하드코딩(16시)하지 않는다.
+QUOTA_TZ = ZoneInfo("America/Los_Angeles")
+
+
+def quota_day(now: datetime = None) -> str:
+    """현재 시각이 속한 Gemini 한도일(태평양 날짜) 문자열. quota 딕셔너리의 키."""
+    now = now or datetime.now(timezone.utc)
+    return now.astimezone(QUOTA_TZ).date().isoformat()
+
 
 def _load_quota() -> dict:
     if QUOTA_PATH.exists():
@@ -433,8 +449,10 @@ def run(source: str, dry_run: bool = False, start_date: str = None, end_date: st
 
     analyzer = SentimentAnalyzer()
     quota = _load_quota()
-    today = date.today().isoformat()
+    today = quota_day()   # 태평양 날짜 = Gemini RPD 리셋 경계 (KST 16시)
     used = quota.get(today, 0)
+    logger.info("[한도] Gemini 한도일 %s (태평양 기준) — 사용 %d/%d",
+                today, used, config.daily_call_limit)
 
     new_rows, failures = [], []
     consecutive_fail = 0
