@@ -25,6 +25,7 @@ from backtest.diagnostics_sentiment import (
     load_sentiment,
     run_sentiment_diagnostics,
 )
+from backtest.diagnostics_surprise import run_surprise_diagnostics
 from report.visualizer import Visualizer
 
 logging.basicConfig(level=config.log_level)
@@ -153,6 +154,11 @@ def main():
         help="감성 시그널 원시 정보력 진단 (진단 0/0-b 방법론, 매매규칙 제거)",
     )
     parser.add_argument(
+        "--diagnose-surprise",
+        action="store_true",
+        help="가설 A: 감성 서프라이즈(변화량) 시그널 진단",
+    )
+    parser.add_argument(
         "--strategy",
         choices=["us_kr", "news"],
         default="news",
@@ -167,7 +173,7 @@ def main():
 
     # 1안 실데이터 백테스트 가드 (진단 플래그는 자체 배너로 처리하므로 제외)
     if (args.strategy == "news" and not args.diagnose and not args.diagnose_sentiment
-            and not _news_backtest_guard(args.force)):
+            and not args.diagnose_surprise and not _news_backtest_guard(args.force)):
         return
 
     logger.info("데이터 수집: %s ~ %s", config.backtest.start_date, config.backtest.end_date)
@@ -181,6 +187,10 @@ def main():
 
     if args.diagnose_sentiment:
         run_sentiment_diagnostics(data)
+        return
+
+    if args.diagnose_surprise:
+        run_surprise_diagnostics(data)
         return
 
     visualizer = Visualizer()
